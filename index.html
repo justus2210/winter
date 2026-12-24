@@ -775,16 +775,26 @@ input,textarea{-webkit-user-select:text;user-select:text}
   (function(){
     var AC=window.AudioContext||window.webkitAudioContext;
     if(!AC)return;
-    var ctx;try{ctx=new AC();}catch(e){return;}
-    var out=ctx.createGain(),wg=ctx.createGain(),hg=ctx.createGain(),started=false,muted=false,env=0,animalT=0;
-    out.gain.value=1;wg.gain.value=0;hg.gain.value=0;
-    out.connect(ctx.destination);
-
-    /* Tiere kommen mit ein wenig Echo, das klingt nach Weite */
-    var abus=ctx.createGain();abus.gain.value=1;
-    var dl=ctx.createDelay(1),fb=ctx.createGain(),lp=ctx.createBiquadFilter(),send=ctx.createGain();
-    dl.delayTime.value=.33;fb.gain.value=.3;send.gain.value=.18;lp.type='lowpass';lp.frequency.value=1800;
-    abus.connect(out);abus.connect(send);send.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(out);
+    var ctx,out,wg,hg,abus,started=false,began=false,stale=false,muted=false,env=0,animalT=0;
+    /* Baut die ganze Tonverbindung auf; nach der Rückkehr auf die Seite noch einmal neu (siehe revive) */
+    function connect(){
+      var c=ctx=new AC();
+      out=c.createGain();wg=c.createGain();hg=c.createGain();
+      out.gain.value=muted?0:1;wg.gain.value=0;hg.gain.value=0;
+      out.connect(c.destination);
+      /* Tiere kommen mit ein wenig Echo, das klingt nach Weite */
+      abus=c.createGain();abus.gain.value=1;
+      var dl=c.createDelay(1),fb=c.createGain(),lp=c.createBiquadFilter(),send=c.createGain();
+      dl.delayTime.value=.33;fb.gain.value=.3;send.gain.value=.18;lp.type='lowpass';lp.frequency.value=1800;
+      abus.connect(out);abus.connect(send);send.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(out);
+      c.onstatechange=function(){
+        if(c!==ctx)return;
+        if(c.state==='running')start();else if(c.state==='interrupted')stale=true;
+        if(btn)setIcon();
+      };
+    }
+    var btn=null;
+    try{connect();}catch(e){return;}
 
     var bufs={},names=['owl1','owl2','wolf'],last='';
     var SET={owl1:{vol:.5,max:9},owl2:{vol:.5,max:5},wolf:{vol:.4,max:8}};
@@ -1050,12 +1060,12 @@ input,textarea{-webkit-user-select:text;user-select:text}
 
     function start(){
       if(started)return;started=true;
-      buildWind();loadSounds();
+      buildWind();if(!began)loadSounds();began=true;clearTimeout(animalT);
       wg.gain.setValueAtTime(.05,ctx.currentTime);
       animalT=setTimeout(animal,5000);
       setIcon();
     }
-    var btn=document.createElement('button');
+    btn=document.createElement('button');
     btn.id='snd';btn.type='button';
     var ON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></svg>';
     var OFF='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>';
@@ -1064,26 +1074,38 @@ input,textarea{-webkit-user-select:text;user-select:text}
     function apply(){out.gain.setTargetAtTime(muted?0:1,ctx.currentTime,.05);setIcon();}
     btn.addEventListener('click',function(e){
       e.stopPropagation();
+      if(stale){muted=false;revive();setIcon();return;}
       if(ctx.state!=='running'){muted=false;ctx.resume();apply();return;}
       muted=!muted;apply();
     });
     document.body.appendChild(btn);setIcon();
 
-    ctx.onstatechange=function(){if(ctx.state==='running')start();setIcon();};
     var EV=['pointerdown','touchend','click','keydown'];
     function cleanup(){EV.forEach(function(ev){document.removeEventListener(ev,unlock,true);});}
     function unlock(){if(ctx.state!=='running'){var p=ctx.resume();if(p&&p.catch)p.catch(function(){});}else{start();cleanup();}}
     EV.forEach(function(ev){document.addEventListener(ev,unlock,true);});
+    /* Safari lässt nach dem Verlassen der Seite oft eine tote Tonverbindung zurück, die sich trotzdem als
+       laufend meldet. Darum wird sie beim ersten Tippen nach der Rückkehr durch eine frische ersetzt. */
+    function wake(){try{var p=ctx.resume();if(p&&p.catch)p.catch(function(){});}catch(e){}}
+    function revive(){
+      var old=ctx;stale=false;started=false;
+      try{connect();}catch(e){ctx=old;started=true;stale=true;return;}
+      try{var q=old.close();if(q&&q.catch)q.catch(function(){});}catch(e){}
+      wake();if(ctx.state==='running')start();
+      /* Hat diese Berührung nicht gereicht (z. B. Wischen), klappt es bei der nächsten */
+      var mine=ctx;setTimeout(function(){if(mine===ctx&&ctx.state!=='running')stale=true;},400);
+    }
     ['touchend','click'].forEach(function(ev){document.addEventListener(ev,function(e){
-      if(!started||muted||ctx.state==='running'||btn.contains(e.target))return;
-      var p=ctx.resume();if(p&&p.catch)p.catch(function(){});
+      if(!began||muted||btn.contains(e.target))return;
+      if(stale)revive();else if(ctx.state!=='running')wake();
     },true);});
+    window.addEventListener('pageshow',function(e){if(e.persisted&&began)stale=true;});
     var p0=ctx.resume();if(p0&&p0.catch)p0.catch(function(){});
     if(ctx.state==='running')start();
 
     document.addEventListener('visibilitychange',function(){
       if(document.hidden){if(ctx.state==='running')ctx.suspend();}
-      else if(started&&!muted){ctx.resume();}
+      else if(began){stale=true;if(!muted)wake();}
     });
 
     window.winterAudio={ready:function(){return started&&ctx.state==='running';},owl:function(){if(!started||ctx.state!=='running'||muted)return;var n=bufs.owl1?'owl1':'owl2';if(bufs[n]){var old=SET[n].max;SET[n].max=2.2;playAnimal(n);SET[n].max=old;}},fx:fx,wind:function(e){
